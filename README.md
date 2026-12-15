@@ -111,11 +111,11 @@ codeatlas serve --host 127.0.0.1 --port 8000
 ```
 
 在 Windows 上也可以用 `powershell.exe -NoProfile -File scripts/Start-CodeAtlas.ps1`
-启动本地工作台。启动器会使用本机 Ollama，预设 BGE-M3 检索和 Qwen 7B 问答，并打开浏览器。
-可以用 `-NoBrowser` 只启动服务，用 `-Stop` 停止该启动器开启的服务。
-`.codeatlas/local-launch.json` 可选设置 `python`、`state`、`ollama`、
-`models`、`webPort` 和 `ollamaPort`。Python 默认为项目的 `.venv`，
-工作台索引默认为 `.codeatlas/local-workspace`。
+启动本地工作台。启动器默认使用本机 Ollama 的 `bge-m3` 做代码检索，问答模型支持两种模式：
+- **本地 BGE-M3 + 云端 OpenAI 兼容 LLM（推荐，8 GB 单卡免换模）**：在环境变量中提供 `BIGMODEL_API_KEY` / `CODEATLAS_CHAT_API_KEY`，或在被 `.gitignore` 忽略的 `.codeatlas/local-launch.json` 中配置 `chatProvider`（如 `"openai"`）、`chatBaseUrl`（如 `"https://open.bigmodel.cn/api/paas/v4"`）、`chatModel`（如 `"glm-5.3-flashx"` 或免费 `"glm-4-flash-250414"`）和 `chatApiKey`；此时本机 Ollama 只常驻轻量 `bge-m3`（约 1.6 GB 显存），不再加载本地 7B 问答模型。
+- **全本地 Ollama 回退**：未配置云端 Key 时，自动回退为本地 `qwen2.5:7b-instruct`。
+
+可以用 `-NoBrowser` 只启动服务，用 `-Stop` 停止该启动器开启的服务。`.codeatlas/local-launch.json` 还可选设置 `python`、`state`、`ollama`、`models`、`ollamaKeepAlive`、`webPort` 和 `ollamaPort`。Python 默认为项目的 `.venv`，工作台索引默认为 `.codeatlas/local-workspace`。
 
 启动后访问 [http://127.0.0.1:8000](http://127.0.0.1:8000) 打开本地工作台。页面提供：
 
@@ -314,6 +314,8 @@ RepoProbe 一键基准的工作区结构、固定 commit 策略和结果解读�
 按词法文件名补查还需要 `CODEATLAS_LEXICAL_MODULE_ANCHOR_ENABLED=true`。两种复杂题策略与原基线的双仓库比较见 [词法文件补查与检索总测](docs/benchmarks/LEXICAL_MODULE_RECALL.md)。
 
 测试到实现的图谱桥接、检索路径存储加速（免反序列化向量 + SQLite 连接复用）与子行号引用校验的复现报告见 [图谱桥接与存储检索性能评测](docs/benchmarks/TEST_BRIDGE_AND_STORAGE_PERF.md)。
+
+本地 BGE-M3 检索搭配本地 Qwen 7B 与云端 BigModel 模型（`glm-5.3-flashx`、`glm-4-flash-250414`、`glm-4-flash`）的 12 题固定证据对照见 [本地 BGE + 云端 LLM 问答对照](docs/benchmarks/CLOUD_CHAT_COMPARISON.md)。
 
 ## 4. 开发与验证
 

@@ -21,19 +21,28 @@ from codeatlas.settings import DEFAULT_ANSWER_CONTEXT_MAX_CHARS, Settings
 _ORIGINAL_HTTPX_POST = httpx.post
 _ORIGINAL_HTTPX_STREAM = httpx.stream
 _loopback_chat_client: httpx.Client | None = None
-_loopback_chat_lock = Lock()
+_remote_chat_client: httpx.Client | None = None
+_chat_client_lock = Lock()
 
 
-def _get_loopback_chat_client() -> httpx.Client:
-    global _loopback_chat_client
-    with _loopback_chat_lock:
-        if _loopback_chat_client is None:
-            _loopback_chat_client = httpx.Client(
-                trust_env=False,
+def _get_chat_client(url: str) -> httpx.Client:
+    global _loopback_chat_client, _remote_chat_client
+    loopback = _is_loopback(url)
+    with _chat_client_lock:
+        if loopback:
+            if _loopback_chat_client is None:
+                _loopback_chat_client = httpx.Client(
+                    trust_env=False,
+                    cookies=CookieJar(policy=DefaultCookiePolicy(allowed_domains=())),
+                )
+                atexit.register(_loopback_chat_client.close)
+            return _loopback_chat_client
+        if _remote_chat_client is None:
+            _remote_chat_client = httpx.Client(
                 cookies=CookieJar(policy=DefaultCookiePolicy(allowed_domains=())),
             )
-            atexit.register(_loopback_chat_client.close)
-        return _loopback_chat_client
+            atexit.register(_remote_chat_client.close)
+        return _remote_chat_client
 
 
 def _is_loopback(url: str) -> bool:
@@ -161,9 +170,8 @@ class RepositoryAnswerer:
         messages = self._messages(question, context_hits, self._history(history))
         try:
             post_fn = (
-                _get_loopback_chat_client().post
+                _get_chat_client(self.settings.resolved_chat_completions_url).post
                 if httpx.post is _ORIGINAL_HTTPX_POST
-                and _is_loopback(self.settings.resolved_chat_completions_url)
                 else httpx.post
             )
             response = post_fn(
@@ -209,9 +217,8 @@ class RepositoryAnswerer:
         parts: list[str] = []
         try:
             stream_fn = (
-                _get_loopback_chat_client().stream
+                _get_chat_client(self.settings.resolved_chat_completions_url).stream
                 if httpx.stream is _ORIGINAL_HTTPX_STREAM
-                and _is_loopback(self.settings.resolved_chat_completions_url)
                 else httpx.stream
             )
             with stream_fn(

@@ -117,6 +117,70 @@ try {
     $startedWeb = $null
     $startedOllama = $null
     try {
+        # Resolve chat backend: cloud OpenAI-compatible (e.g. BigModel) if configured,
+        # otherwise fall back to local Ollama Qwen 7B.
+        $chatProvider = ''
+        if ($config.chatProvider) { $chatProvider = [string]$config.chatProvider }
+        elseif ($env:CODEATLAS_CHAT_PROVIDER) { $chatProvider = $env:CODEATLAS_CHAT_PROVIDER }
+
+        $chatApiKey = ''
+        if ($config.chatApiKey) {
+            $chatApiKey = ([string]$config.chatApiKey).Trim()
+        } elseif ($config.chatApiKeyFile) {
+            $keyFile = Resolve-ProjectPath ([string]$config.chatApiKeyFile)
+            if (-not (Test-Path -LiteralPath $keyFile)) {
+                throw "Configured chatApiKeyFile was not found: $keyFile"
+            }
+            $chatApiKey = ((Get-Content -LiteralPath $keyFile -Encoding UTF8 | Select-Object -First 1) -as [string]).Trim()
+        } elseif ($env:CODEATLAS_CHAT_API_KEY -and $env:CODEATLAS_CHAT_API_KEY -ne 'ollama') {
+            $chatApiKey = $env:CODEATLAS_CHAT_API_KEY.Trim()
+        } elseif ($env:BIGMODEL_API_KEY) {
+            $chatApiKey = $env:BIGMODEL_API_KEY.Trim()
+        } elseif ($env:ZHIPU_API_KEY) {
+            $chatApiKey = $env:ZHIPU_API_KEY.Trim()
+        }
+
+        if (-not $chatProvider) {
+            $chatProvider = if ($chatApiKey) { 'openai' } else { 'ollama' }
+        }
+        $chatProvider = $chatProvider.ToLowerInvariant()
+        $useCloudChat = $chatProvider -eq 'openai'
+
+        $chatBaseUrl = if ($config.chatBaseUrl) {
+            [string]$config.chatBaseUrl
+        } elseif ($env:CODEATLAS_CHAT_BASE_URL) {
+            $env:CODEATLAS_CHAT_BASE_URL
+        } elseif ($useCloudChat) {
+            'https://open.bigmodel.cn/api/paas/v4'
+        } else {
+            "$ollamaUrl/v1"
+        }
+
+        $chatModel = if ($config.chatModel) {
+            [string]$config.chatModel
+        } elseif ($env:CODEATLAS_CHAT_MODEL) {
+            $env:CODEATLAS_CHAT_MODEL
+        } elseif ($useCloudChat) {
+            'glm-5.3-flashx'
+        } else {
+            'qwen2.5:7b-instruct'
+        }
+
+        if ($useCloudChat -and -not $chatApiKey) {
+            throw "Cloud chat provider '$chatProvider' requires chatApiKey / chatApiKeyFile in $configPath or BIGMODEL_API_KEY / CODEATLAS_CHAT_API_KEY."
+        }
+        if (-not $useCloudChat) {
+            $chatApiKey = 'ollama'
+        }
+
+        $ollamaKeepAlive = if ($config.ollamaKeepAlive) {
+            [string]$config.ollamaKeepAlive
+        } elseif ($useCloudChat) {
+            '10m'
+        } else {
+            '1m'
+        }
+
         $models = Get-LocalJson "$ollamaUrl/api/tags"
         if ($null -eq $models) {
             $ollama = (Get-Command ollama.exe -ErrorAction SilentlyContinue).Source
@@ -124,7 +188,7 @@ try {
             if (-not $ollama) { throw 'Ollama is not installed or is missing from PATH.' }
             if ($config.models) { $env:OLLAMA_MODELS = Resolve-ProjectPath $config.models }
             $env:OLLAMA_HOST = "127.0.0.1:$ollamaPort"
-            $env:OLLAMA_KEEP_ALIVE = '1m'
+            $env:OLLAMA_KEEP_ALIVE = $ollamaKeepAlive
             $env:OLLAMA_FLASH_ATTENTION = '1'
             $env:OLLAMA_KV_CACHE_TYPE = 'q8_0'
             $process = Start-LocalProcess $ollama @('serve') 'ollama'
@@ -137,8 +201,8 @@ try {
         if ($names -notcontains 'bge-m3:latest' -and $names -notcontains 'bge-m3') {
             throw 'BGE-M3 is missing. Run ollama pull bge-m3 once before launching CodeAtlas.'
         }
-        if ($names -notcontains 'qwen2.5:7b-instruct') {
-            Write-Warning 'Qwen 7B is missing. Source search is available.'
+        if (-not $useCloudChat -and $names -notcontains $chatModel -and $names -notcontains "${chatModel}:latest") {
+            Write-Warning "Local chat model '$chatModel' is missing. Source search is available."
         }
 
         if (-not $runningWeb) {
@@ -156,11 +220,14 @@ try {
             $env:CODEATLAS_EMBEDDING_PROVIDER = 'ollama'
             $env:CODEATLAS_EMBEDDING_MODEL = 'bge-m3'
             $env:CODEATLAS_EMBEDDING_BASE_URL = $ollamaUrl
-            $env:CODEATLAS_CHAT_PROVIDER = 'ollama'
-            $env:CODEATLAS_CHAT_MODEL = 'qwen2.5:7b-instruct'
-            $env:CODEATLAS_CHAT_BASE_URL = "$ollamaUrl/v1"
-            $env:CODEATLAS_CHAT_COMPLETIONS_URL = ''
-            $env:CODEATLAS_CHAT_API_KEY = 'ollama'
+            $env:CODEATLAS_CHAT_PROVIDER = $chatProvider
+            $env:CODEATLAS_CHAT_MODEL = $chatModel
+            $env:CODEATLAS_CHAT_BASE_URL = $chatBaseUrl
+            $env:CODEATLAS_CHAT_COMPLETIONS_URL = if ($config.chatCompletionsUrl) { [string]$config.chatCompletionsUrl } else { '' }
+            $env:CODEATLAS_CHAT_API_KEY = $chatApiKey
+            if ($config.chatMaxTokens) { $env:CODEATLAS_CHAT_MAX_TOKENS = [string]$config.chatMaxTokens }
+            if ($config.answerPromptStyle) { $env:CODEATLAS_ANSWER_PROMPT_STYLE = [string]$config.answerPromptStyle }
+            if ($config.answerContextMaxChars) { $env:CODEATLAS_ANSWER_CONTEXT_MAX_CHARS = [string]$config.answerContextMaxChars }
             $env:CODEATLAS_ADAPTIVE_RETRIEVAL_ENABLED = 'false'
             $env:CODEATLAS_QUERY_REWRITE_ENABLED = 'false'
             $env:CODEATLAS_RETRIEVAL_GRAPH_ENABLED = 'false'
@@ -190,7 +257,7 @@ try {
         throw
     }
 
-    Write-Host "CodeAtlas is ready at $webUrl"
+    Write-Host "CodeAtlas is ready at $webUrl (embedding: ollama/bge-m3, chat: $chatProvider/$chatModel)"
     if (-not $NoBrowser) { Start-Process $webUrl }
 } finally {
     $lock.Dispose()
