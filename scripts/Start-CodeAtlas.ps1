@@ -66,8 +66,8 @@ function Start-LocalProcess($executable, $arguments, $name) {
     Start-Process @options
 }
 
-function Wait-LocalJson($url, $process, $name) {
-    $deadline = [DateTime]::UtcNow.AddSeconds(25)
+function Wait-LocalJson($url, $process, $name, $timeoutSeconds = 25) {
+    $deadline = [DateTime]::UtcNow.AddSeconds($timeoutSeconds)
     while ([DateTime]::UtcNow -lt $deadline) {
         if ($process.HasExited) { break }
         $payload = Get-LocalJson $url
@@ -87,12 +87,13 @@ $lock = [IO.File]::Open($lockPath, 'OpenOrCreate', 'ReadWrite', 'None')
 try {
     $config = Read-JsonFile $configPath
     $previous = Read-JsonFile $runtimePath
-    $run = @{ web = $previous.web; ollama = $previous.ollama }
+    $run = @{ web = $previous.web; ollama = $previous.ollama; embedder = $previous.embedder }
 
     if ($Stop) {
         Stop-OwnedProcess $run.web
+        Stop-OwnedProcess $run.embedder
         Stop-OwnedProcess $run.ollama
-        $run = @{ web = $null; ollama = $null }
+        $run = @{ web = $null; ollama = $null; embedder = $null }
         Save-Run
         Write-Host 'CodeAtlas stopped.'
         return
@@ -100,15 +101,20 @@ try {
 
     $webPort = 8000
     $ollamaPort = 11434
+    $embeddingPort = 8765
     if ($config.webPort) { $webPort = [int]$config.webPort }
     if ($config.ollamaPort) { $ollamaPort = [int]$config.ollamaPort }
-    foreach ($port in @($webPort, $ollamaPort)) {
+    if ($config.embeddingPort) { $embeddingPort = [int]$config.embeddingPort }
+    foreach ($port in @($webPort, $ollamaPort, $embeddingPort)) {
         if ($port -lt 1 -or $port -gt 65535) { throw "Invalid local port: $port" }
     }
-    if ($webPort -eq $ollamaPort) { throw 'CodeAtlas and Ollama require different ports.' }
+    if ($webPort -eq $ollamaPort -or $webPort -eq $embeddingPort) {
+        throw 'CodeAtlas webPort must differ from ollamaPort and embeddingPort.'
+    }
 
     $webUrl = "http://127.0.0.1:$webPort"
     $ollamaUrl = "http://127.0.0.1:$ollamaPort"
+    $embeddingUrl = "http://127.0.0.1:$embeddingPort"
     $runningWeb = Get-LocalJson "$webUrl/health"
     if ($runningWeb -and -not (Get-OwnedProcess $run.web)) {
         throw "Port $webPort is already serving another process. Stop it or set webPort in $configPath."
@@ -116,6 +122,7 @@ try {
 
     $startedWeb = $null
     $startedOllama = $null
+    $startedEmbedder = $null
     try {
         # Resolve chat backend: cloud OpenAI-compatible (e.g. BigModel) if configured,
         # otherwise fall back to local Ollama Qwen 7B.
@@ -181,28 +188,77 @@ try {
             '1m'
         }
 
-        $models = Get-LocalJson "$ollamaUrl/api/tags"
-        if ($null -eq $models) {
-            $ollama = (Get-Command ollama.exe -ErrorAction SilentlyContinue).Source
-            if ($config.ollama) { $ollama = Resolve-ProjectPath $config.ollama }
-            if (-not $ollama) { throw 'Ollama is not installed or is missing from PATH.' }
-            if ($config.models) { $env:OLLAMA_MODELS = Resolve-ProjectPath $config.models }
-            $env:OLLAMA_HOST = "127.0.0.1:$ollamaPort"
-            $env:OLLAMA_KEEP_ALIVE = $ollamaKeepAlive
-            $env:OLLAMA_FLASH_ATTENTION = '1'
-            $env:OLLAMA_KV_CACHE_TYPE = 'q8_0'
-            $process = Start-LocalProcess $ollama @('serve') 'ollama'
-            $startedOllama = Get-ProcessRecord $process
-            $run.ollama = $startedOllama
-            Save-Run
-            $models = Wait-LocalJson "$ollamaUrl/api/tags" $process 'ollama'
+        $embeddingBackend = if ($config.embeddingBackend) {
+            ([string]$config.embeddingBackend).ToLowerInvariant()
+        } else {
+            'ollama'
         }
-        $names = @($models.models | ForEach-Object { $_.name })
-        if ($names -notcontains 'bge-m3:latest' -and $names -notcontains 'bge-m3') {
-            throw 'BGE-M3 is missing. Run ollama pull bge-m3 once before launching CodeAtlas.'
+        $useCudaEmbedder = $embeddingBackend -eq 'cuda-bge-m3'
+        $needOllama = (-not $useCudaEmbedder) -or (-not $useCloudChat)
+
+        $embeddingProvider = 'ollama'
+        $embeddingModel = 'bge-m3'
+        $embeddingBaseUrl = $ollamaUrl
+        $embeddingApiKey = ''
+
+        if ($useCudaEmbedder) {
+            $embedHealth = Get-LocalJson "$embeddingUrl/health"
+            if ($null -eq $embedHealth) {
+                $gpuPython = if ($config.gpuPython) {
+                    Resolve-ProjectPath ([string]$config.gpuPython)
+                } else {
+                    'D:\anaconda\envs\python312\python.exe'
+                }
+                if (-not (Test-Path -LiteralPath $gpuPython)) {
+                    throw "CUDA Python environment was not found at $gpuPython. Set gpuPython in $configPath."
+                }
+                $serveScript = Join-Path $project 'integrations\bge_m3\serve.py'
+                $embedArgs = @('-B', $serveScript, '--port', "$embeddingPort")
+                if ($config.bgeModelDir) {
+                    $embedArgs += @('--model-dir', (Resolve-ProjectPath ([string]$config.bgeModelDir)))
+                } elseif ($config.bgeCacheDir) {
+                    $embedArgs += @('--cache-dir', (Resolve-ProjectPath ([string]$config.bgeCacheDir)))
+                } else {
+                    throw "embeddingBackend 'cuda-bge-m3' requires bgeModelDir or bgeCacheDir in $configPath."
+                }
+                if ($config.embeddingMaxLength) { $embedArgs += @('--max-length', [string]$config.embeddingMaxLength) }
+                if ($config.embeddingBatchTokens) { $embedArgs += @('--batch-tokens', [string]$config.embeddingBatchTokens) }
+                $embedProc = Start-LocalProcess $gpuPython $embedArgs 'embedder'
+                $startedEmbedder = Get-ProcessRecord $embedProc
+                $run.embedder = $startedEmbedder
+                Save-Run
+                $embedHealth = Wait-LocalJson "$embeddingUrl/health" $embedProc 'embedder' 120
+            }
+            $embeddingProvider = 'openai'
+            $embeddingModel = [string]$embedHealth.model
+            $embeddingBaseUrl = "$embeddingUrl/v1"
+            $embeddingApiKey = 'local'
         }
-        if (-not $useCloudChat -and $names -notcontains $chatModel -and $names -notcontains "${chatModel}:latest") {
-            Write-Warning "Local chat model '$chatModel' is missing. Source search is available."
+
+        if ($needOllama) {
+            $models = Get-LocalJson "$ollamaUrl/api/tags"
+            if ($null -eq $models) {
+                $ollama = (Get-Command ollama.exe -ErrorAction SilentlyContinue).Source
+                if ($config.ollama) { $ollama = Resolve-ProjectPath $config.ollama }
+                if (-not $ollama) { throw 'Ollama is not installed or is missing from PATH.' }
+                if ($config.models) { $env:OLLAMA_MODELS = Resolve-ProjectPath $config.models }
+                $env:OLLAMA_HOST = "127.0.0.1:$ollamaPort"
+                $env:OLLAMA_KEEP_ALIVE = $ollamaKeepAlive
+                $env:OLLAMA_FLASH_ATTENTION = '1'
+                $env:OLLAMA_KV_CACHE_TYPE = 'q8_0'
+                $process = Start-LocalProcess $ollama @('serve') 'ollama'
+                $startedOllama = Get-ProcessRecord $process
+                $run.ollama = $startedOllama
+                Save-Run
+                $models = Wait-LocalJson "$ollamaUrl/api/tags" $process 'ollama'
+            }
+            $names = @($models.models | ForEach-Object { $_.name })
+            if (-not $useCudaEmbedder -and $names -notcontains 'bge-m3:latest' -and $names -notcontains 'bge-m3') {
+                throw 'BGE-M3 is missing. Run ollama pull bge-m3 once before launching CodeAtlas.'
+            }
+            if (-not $useCloudChat -and $names -notcontains $chatModel -and $names -notcontains "${chatModel}:latest") {
+                Write-Warning "Local chat model '$chatModel' is missing. Source search is available."
+            }
         }
 
         if (-not $runningWeb) {
@@ -211,15 +267,21 @@ try {
             if (-not (Test-Path -LiteralPath $python)) {
                 throw "CodeAtlas Python environment was not found. Set python in $configPath or install the project in .venv."
             }
-            $state = Join-Path $local 'local-workspace'
-            if ($config.state) { $state = Resolve-ProjectPath $config.state }
+            $state = if ($config.state) {
+                Resolve-ProjectPath $config.state
+            } elseif ($useCudaEmbedder) {
+                Join-Path $local 'local-workspace-cuda'
+            } else {
+                Join-Path $local 'local-workspace'
+            }
 
             $env:PYTHONPATH = Join-Path $project 'src'
             $env:CODEATLAS_STATE_DIR = $state
             $env:CODEATLAS_VECTOR_BACKEND = 'usearch'
-            $env:CODEATLAS_EMBEDDING_PROVIDER = 'ollama'
-            $env:CODEATLAS_EMBEDDING_MODEL = 'bge-m3'
-            $env:CODEATLAS_EMBEDDING_BASE_URL = $ollamaUrl
+            $env:CODEATLAS_EMBEDDING_PROVIDER = $embeddingProvider
+            $env:CODEATLAS_EMBEDDING_MODEL = $embeddingModel
+            $env:CODEATLAS_EMBEDDING_BASE_URL = $embeddingBaseUrl
+            $env:CODEATLAS_EMBEDDING_API_KEY = $embeddingApiKey
             $env:CODEATLAS_CHAT_PROVIDER = $chatProvider
             $env:CODEATLAS_CHAT_MODEL = $chatModel
             $env:CODEATLAS_CHAT_BASE_URL = $chatBaseUrl
@@ -249,6 +311,10 @@ try {
             Stop-OwnedProcess $startedWeb
             $run.web = $null
         }
+        if ($startedEmbedder) {
+            Stop-OwnedProcess $startedEmbedder
+            $run.embedder = $null
+        }
         if ($startedOllama) {
             Stop-OwnedProcess $startedOllama
             $run.ollama = $null
@@ -257,7 +323,7 @@ try {
         throw
     }
 
-    Write-Host "CodeAtlas is ready at $webUrl (embedding: ollama/bge-m3, chat: $chatProvider/$chatModel)"
+    Write-Host "CodeAtlas is ready at $webUrl (embedding: $embeddingBackend/$embeddingModel, chat: $chatProvider/$chatModel)"
     if (-not $NoBrowser) { Start-Process $webUrl }
 } finally {
     $lock.Dispose()

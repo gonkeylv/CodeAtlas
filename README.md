@@ -111,11 +111,12 @@ codeatlas serve --host 127.0.0.1 --port 8000
 ```
 
 在 Windows 上也可以用 `powershell.exe -NoProfile -File scripts/Start-CodeAtlas.ps1`
-启动本地工作台。启动器默认使用本机 Ollama 的 `bge-m3` 做代码检索，问答模型支持两种模式：
-- **本地 BGE-M3 + 云端 OpenAI 兼容 LLM（推荐，8 GB 单卡免换模）**：在环境变量中提供 `BIGMODEL_API_KEY` / `CODEATLAS_CHAT_API_KEY`，或在被 `.gitignore` 忽略的 `.codeatlas/local-launch.json` 中配置 `chatProvider`（如 `"openai"`）、`chatBaseUrl`（如 `"https://open.bigmodel.cn/api/paas/v4"`）、`chatModel`（如 `"glm-5.3-flashx"` 或免费 `"glm-4-flash-250414"`）和 `chatApiKey`；此时本机 Ollama 只常驻轻量 `bge-m3`（约 1.6 GB 显存），不再加载本地 7B 问答模型。
-- **全本地 Ollama 回退**：未配置云端 Key 时，自动回退为本地 `qwen2.5:7b-instruct`。
+启动本地工作台。启动器支持三种运行组合（全部在被 `.gitignore` 忽略的 `.codeatlas/local-launch.json` 中配置）：
+- **本地 PyTorch CUDA FP16 BGE-M3 + 云端 OpenAI 兼容 LLM（最速推荐，免启动 Ollama）**：设置 `"embeddingBackend": "cuda-bge-m3"`、`gpuPython` 和 `bgeModelDir`（直接调用 `integrations/bge_m3/serve.py`），配合云端 `chatProvider: "openai"` 与 `chatApiKey`；实测 Flask 建索引提速 **3.7x**（`72.6 chunks/s`），38 题检索 P50 降至 **`17.5 ms`**。
+- **本地 Ollama BGE-M3 + 云端 OpenAI 兼容 LLM（零额外权重下载，8 GB 单卡免换模）**：在环境变量中提供 `BIGMODEL_API_KEY` / `CODEATLAS_CHAT_API_KEY`，或在 `.codeatlas/local-launch.json` 中配置 `chatProvider`、`chatBaseUrl`、`chatModel` 和 `chatApiKey`；此时本机 Ollama 只常驻轻量 `bge-m3`（约 1.6 GB 显存），不再加载本地 7B 问答模型。
+- **全本地 Ollama 回退**：未配置云端 Key 且未启用 `cuda-bge-m3` 时，自动回退为本地 `bge-m3` + `qwen2.5:7b-instruct`。
 
-可以用 `-NoBrowser` 只启动服务，用 `-Stop` 停止该启动器开启的服务。`.codeatlas/local-launch.json` 还可选设置 `python`、`state`、`ollama`、`models`、`ollamaKeepAlive`、`webPort` 和 `ollamaPort`。Python 默认为项目的 `.venv`，工作台索引默认为 `.codeatlas/local-workspace`。
+可以用 `-NoBrowser` 只启动服务，用 `-Stop` 停止该启动器开启的全部服务（Web、CUDA Embedding、Ollama）。`.codeatlas/local-launch.json` 还可选设置 `python`、`state`、`ollama`、`models`、`ollamaKeepAlive`、`webPort`、`embeddingPort` 和 `ollamaPort`。Python 默认为项目的 `.venv`，工作台索引默认为 `.codeatlas/local-workspace`（`cuda-bge-m3` 模式下默认为 `.codeatlas/local-workspace-cuda`）。
 
 启动后访问 [http://127.0.0.1:8000](http://127.0.0.1:8000) 打开本地工作台。页面提供：
 
@@ -316,6 +317,8 @@ RepoProbe 一键基准的工作区结构、固定 commit 策略和结果解读�
 测试到实现的图谱桥接、检索路径存储加速（免反序列化向量 + SQLite 连接复用）与子行号引用校验的复现报告见 [图谱桥接与存储检索性能评测](docs/benchmarks/TEST_BRIDGE_AND_STORAGE_PERF.md)。
 
 本地 BGE-M3 检索搭配本地 Qwen 7B 与云端 BigModel 模型（`glm-5.3-flashx`、`glm-4-flash-250414`、`glm-4-flash`）的 12 题固定证据对照见 [本地 BGE + 云端 LLM 问答对照](docs/benchmarks/CLOUD_CHAT_COMPARISON.md)。
+
+PyTorch CUDA FP16 BGE-M3（`integrations/bge_m3/serve.py`）配合跨文件批量索引对比 Ollama 的建索引吞吐与 38 题检索延迟实测见 [CUDA FP16 BGE-M3 加速评测](docs/benchmarks/CUDA_BGE_M3_PERF.md)。
 
 ## 4. 开发与验证
 
