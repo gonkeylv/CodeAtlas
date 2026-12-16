@@ -13,7 +13,7 @@ CodeAtlas 的目标不是把代码简单切块后丢进向量库，而是建立�
 - USearch/HNSW 持久化近似向量索引与增量同步
 - 基于文件内容哈希的增量索引与删除同步
 - 文件路径和行号级引用
-- 本地 Ollama（BGE-M3 + Qwen）和 OpenAI 兼容 Embedding/Chat API
+- 本地 Ollama `bge-m3` 语义检索 + 云端 OpenAI 兼容 LLM 问答（如智谱 BigModel，免单卡换模，同时兼容纯离线本地 Ollama Qwen）
 - Git 历史 query-to-file 评测集生成
 - BM25、向量、混合和图扩展检索消融实验
 - RepoProbe 固定快照下载、问题集适配与一键检索基准
@@ -24,7 +24,7 @@ CodeAtlas 的目标不是把代码简单切块后丢进向量库，而是建立�
 - 仓库管理、后台索引、流式聊天和源码预览一体化 Web 工作台
 - CLI、FastAPI 与离线评测共用同一检索内核
 
-当前已完成 `v0.21` 应用与评测闭环：索引、检索、代码图谱、查询分解、问答和评测共用同一存储与运行时；复杂问题可以由本地 Qwen 拆成互补检索查询，再通过批量 BGE-M3 embedding 和第二层 RRF 合并证据。Web 工作台可以管理本地仓库、观察索引进度、进行多轮流式问答，并从回答引用打开带行号的源码证据。CodeAtlas 还可以作为 RepoProbe Agent 运行，将检索、引用校验和 Checklist 答案评分拆成独立指标，并对长时间批量实验进行逐题 checkpoint、失败重试和断点续跑。
+当前已完成 `v0.21` 应用与评测闭环：索引、检索、代码图谱、查询分解、问答和评测共用同一存储与运行时。默认推荐**本地 Ollama `bge-m3` 检索 + 云端 OpenAI 兼容 LLM 问答**（消除 8 GB 单卡在 Embedding 与 7B 问答模型之间反复换模的 ~17 s 延迟，同时保留纯本地 Ollama 离线回退）。Web 工作台可以管理本地仓库、观察索引进度、进行多轮流式问答，并从回答引用打开带行号的源码证据。CodeAtlas 还可以作为 RepoProbe Agent 运行，将检索、引用校验和 Checklist 答案评分拆成独立指标，并对长时间批量实验进行逐题 checkpoint、失败重试和断点续跑。
 
 ## 1. 快速开始
 
@@ -71,7 +71,17 @@ codeatlas index "D:\path\to\repository"
 
 如果有独立的 PyTorch CUDA 环境，可以按需启动 [BGE-M3 本地 Embedding 服务](integrations/bge_m3/README.md)，用同一题集对照 Ollama 的召回、检索延迟与建索引时间。
 
-本地 Ollama 问答使用 OpenAI 兼容接口，可直接复用已安装的 Qwen：
+推荐使用**本地 BGE-M3 检索 + 云端 OpenAI 兼容 Chat API**（如智谱 BigModel `glm-5.3-flashx` 或免费 `glm-4-flash-250414`），本机显存仅常驻 ~1.6 GB 的 `bge-m3`，无单卡换模开销：
+
+```powershell
+$env:CODEATLAS_CHAT_PROVIDER = "openai"
+$env:CODEATLAS_CHAT_BASE_URL = "https://open.bigmodel.cn/api/paas/v4"
+$env:CODEATLAS_CHAT_API_KEY = "<your-api-key>"
+$env:CODEATLAS_CHAT_MODEL = "glm-5.3-flashx"
+codeatlas ask "用户登录失败时系统会如何重试？" --repo "D:\path\to\repository"
+```
+
+如需完全离线运行，也可以切换为本地 Ollama 问答（默认 `qwen2.5:7b-instruct`，地址 `http://localhost:11434/v1`）：
 
 ```powershell
 $env:CODEATLAS_CHAT_PROVIDER = "ollama"
@@ -93,16 +103,6 @@ codeatlas search "登录失败后，重试、限流和错误返回是怎么串�
 `CODEATLAS_QUERY_REWRITE_TIMEOUT_SECONDS`、`CODEATLAS_QUERY_REWRITE_MAX_TOKENS`、
 `CODEATLAS_QUERY_REWRITE_RRF_K` 和 `CODEATLAS_QUERY_REWRITE_CANDIDATE_MULTIPLIER`
 控制超时、生成长度和融合候选规模。
-
-默认模型为 `qwen2.5:7b-instruct`，默认地址为 `http://localhost:11434/v1`。使用云端或其他 OpenAI 兼容 Chat API 时：
-
-```powershell
-$env:CODEATLAS_CHAT_BASE_URL = "https://your-endpoint.example/v1"
-$env:CODEATLAS_CHAT_PROVIDER = "openai"
-$env:CODEATLAS_CHAT_API_KEY = "..."
-$env:CODEATLAS_CHAT_MODEL = "your-chat-model"
-codeatlas ask "用户登录失败时系统会如何重试？" --repo "D:\path\to\repository"
-```
 
 启动 API：
 

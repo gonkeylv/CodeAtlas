@@ -297,3 +297,18 @@ def test_empty_queries_skip_repository_lookup(tmp_path: Path) -> None:
     )
     assert retriever.search_many(tmp_path / "missing", ("", "  ")) == [[], []]
 
+
+def test_discover_files_excludes_build_and_env_cache_dirs(tmp_path: Path) -> None:
+    from codeatlas.discovery import discover_files
+
+    repo = tmp_path / "repo"
+    (repo / "src").mkdir(parents=True)
+    (repo / "src" / "app.ts").write_text("export const ok = 1;\n", encoding="utf-8")
+    for skipped in (".next/static", ".conda/lib", ".turbo/cache"):
+        target = repo / skipped
+        target.mkdir(parents=True)
+        (target / "bundle.js").write_text("console.log('compiled');\n", encoding="utf-8")
+
+    discovered = [item.relative_path for item in discover_files(repo)]
+    assert discovered == ["src/app.ts"]
+
