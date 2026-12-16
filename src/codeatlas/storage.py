@@ -305,128 +305,196 @@ class Storage:
         definitions: Sequence[SymbolDefinition] = (),
         edges: Sequence[SymbolEdge] = (),
     ) -> None:
-        chunk_ids = [chunk.id for chunk in chunks]
-        if len(set(chunk_ids)) != len(chunk_ids):
-            duplicates = sorted(
-                chunk_id
-                for chunk_id, count in Counter(chunk_ids).items()
-                if count > 1
-            )
-            raise ValueError(
-                f"Duplicate chunk IDs generated for {relative_path}: {duplicates[:3]}"
-            )
+        self.replace_files(
+            repository_id=repository_id,
+            entries=(
+                (
+                    relative_path,
+                    language,
+                    content_hash,
+                    size_bytes,
+                    chunks,
+                    definitions,
+                    edges,
+                ),
+            ),
+        )
+
+    def replace_files(
+        self,
+        *,
+        repository_id: int,
+        entries: Sequence[
+            tuple[
+                str,
+                str,
+                str,
+                int,
+                Sequence[CodeChunk],
+                Sequence[SymbolDefinition],
+                Sequence[SymbolEdge],
+            ]
+        ],
+    ) -> None:
+        if not entries:
+            return
+        for relative_path, _lang, _hash, _size, chunks, _defs, _edges in entries:
+            chunk_ids = [chunk.id for chunk in chunks]
+            if len(set(chunk_ids)) != len(chunk_ids):
+                duplicates = sorted(
+                    chunk_id
+                    for chunk_id, count in Counter(chunk_ids).items()
+                    if count > 1
+                )
+                raise ValueError(
+                    f"Duplicate chunk IDs generated for {relative_path}: {duplicates[:3]}"
+                )
         with self.connect() as connection:
-            old_chunks = connection.execute(
-                "SELECT id FROM chunks WHERE repository_id = ? AND relative_path = ?",
-                (repository_id, relative_path),
-            ).fetchall()
-            for row in old_chunks:
-                connection.execute("DELETE FROM chunks_fts WHERE chunk_id = ?", (row["id"],))
-            connection.execute(
-                "DELETE FROM files WHERE repository_id = ? AND relative_path = ?",
-                (repository_id, relative_path),
-            )
-            cursor = connection.execute(
-                """
-                INSERT INTO files(repository_id, relative_path, language, content_hash, size_bytes)
-                VALUES (?, ?, ?, ?, ?)
-                """,
-                (repository_id, relative_path, language, content_hash, size_bytes),
-            )
-            file_id = int(cursor.lastrowid)
-            for chunk in chunks:
-                vector_key = self._allocate_vector_key(
+            for (
+                relative_path,
+                language,
+                content_hash,
+                size_bytes,
+                chunks,
+                definitions,
+                edges,
+            ) in entries:
+                self._replace_file_in_connection(
                     connection,
-                    repository_id,
+                    repository_id=repository_id,
+                    relative_path=relative_path,
+                    language=language,
+                    content_hash=content_hash,
+                    size_bytes=size_bytes,
+                    chunks=chunks,
+                    definitions=definitions,
+                    edges=edges,
+                )
+
+    def _replace_file_in_connection(
+        self,
+        connection: sqlite3.Connection,
+        *,
+        repository_id: int,
+        relative_path: str,
+        language: str,
+        content_hash: str,
+        size_bytes: int,
+        chunks: Sequence[CodeChunk],
+        definitions: Sequence[SymbolDefinition] = (),
+        edges: Sequence[SymbolEdge] = (),
+    ) -> None:
+        old_chunks = connection.execute(
+            "SELECT id FROM chunks WHERE repository_id = ? AND relative_path = ?",
+            (repository_id, relative_path),
+        ).fetchall()
+        for row in old_chunks:
+            connection.execute("DELETE FROM chunks_fts WHERE chunk_id = ?", (row["id"],))
+        connection.execute(
+            "DELETE FROM files WHERE repository_id = ? AND relative_path = ?",
+            (repository_id, relative_path),
+        )
+        cursor = connection.execute(
+            """
+            INSERT INTO files(repository_id, relative_path, language, content_hash, size_bytes)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (repository_id, relative_path, language, content_hash, size_bytes),
+        )
+        file_id = int(cursor.lastrowid)
+        for chunk in chunks:
+            vector_key = self._allocate_vector_key(
+                connection,
+                repository_id,
+                chunk.id,
+            )
+            connection.execute(
+                """
+                INSERT INTO chunks(
+                    id, file_id, repository_id, relative_path, language, symbol, kind,
+                    start_line, end_line, content, content_hash, vector_key, embedding_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
                     chunk.id,
-                )
-                connection.execute(
-                    """
-                    INSERT INTO chunks(
-                        id, file_id, repository_id, relative_path, language, symbol, kind,
-                        start_line, end_line, content, content_hash, vector_key, embedding_json
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        chunk.id,
-                        file_id,
-                        repository_id,
-                        chunk.relative_path,
-                        chunk.language,
-                        chunk.symbol,
-                        chunk.kind,
-                        chunk.start_line,
-                        chunk.end_line,
-                        chunk.content,
-                        chunk.content_hash,
-                        vector_key,
-                        json.dumps(chunk.embedding, separators=(",", ":")),
-                    ),
-                )
-                connection.execute(
-                    "INSERT INTO chunks_fts(chunk_id, repository_id, path, symbol, content) "
-                    "VALUES (?, ?, ?, ?, ?)",
-                    (
-                        chunk.id,
-                        repository_id,
-                        lexical_document(chunk.relative_path),
-                        lexical_document(chunk.symbol),
-                        lexical_document(chunk.content),
-                    ),
-                )
-            unique_definitions = {
-                (definition.qualified_name, definition.start_line): definition
-                for definition in definitions
-            }
-            for definition in unique_definitions.values():
-                chunk_id = next(
-                    (
-                        chunk.id
-                        for chunk in chunks
-                        if chunk.start_line <= definition.start_line <= chunk.end_line
-                    ),
-                    None,
-                )
-                symbol_id = (
-                    f"{repository_id}:{relative_path}:{definition.qualified_name}:"
-                    f"{definition.start_line}"
-                )
-                connection.execute(
-                    """
-                    INSERT INTO symbols(
-                        id, repository_id, file_id, chunk_id, name, qualified_name,
-                        kind, start_line, end_line
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        symbol_id,
-                        repository_id,
-                        file_id,
-                        chunk_id,
-                        definition.name,
-                        definition.qualified_name,
-                        definition.kind,
-                        definition.start_line,
-                        definition.end_line,
-                    ),
-                )
-            for edge in dict.fromkeys(edges):
-                connection.execute(
-                    """
-                    INSERT INTO edges(
-                        repository_id, file_id, source_qualified_name,
-                        target_name, kind, line
-                    ) VALUES (?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        repository_id,
-                        file_id,
-                        edge.source_qualified_name,
-                        edge.target_name,
-                        edge.kind,
-                        edge.line,
-                    ),
-                )
+                    file_id,
+                    repository_id,
+                    chunk.relative_path,
+                    chunk.language,
+                    chunk.symbol,
+                    chunk.kind,
+                    chunk.start_line,
+                    chunk.end_line,
+                    chunk.content,
+                    chunk.content_hash,
+                    vector_key,
+                    json.dumps(chunk.embedding, separators=(",", ":")),
+                ),
+            )
+            connection.execute(
+                "INSERT INTO chunks_fts(chunk_id, repository_id, path, symbol, content) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (
+                    chunk.id,
+                    repository_id,
+                    lexical_document(chunk.relative_path),
+                    lexical_document(chunk.symbol),
+                    lexical_document(chunk.content),
+                ),
+            )
+        unique_definitions = {
+            (definition.qualified_name, definition.start_line): definition
+            for definition in definitions
+        }
+        for definition in unique_definitions.values():
+            chunk_id = next(
+                (
+                    chunk.id
+                    for chunk in chunks
+                    if chunk.start_line <= definition.start_line <= chunk.end_line
+                ),
+                None,
+            )
+            symbol_id = (
+                f"{repository_id}:{relative_path}:{definition.qualified_name}:"
+                f"{definition.start_line}"
+            )
+            connection.execute(
+                """
+                INSERT INTO symbols(
+                    id, repository_id, file_id, chunk_id, name, qualified_name,
+                    kind, start_line, end_line
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    symbol_id,
+                    repository_id,
+                    file_id,
+                    chunk_id,
+                    definition.name,
+                    definition.qualified_name,
+                    definition.kind,
+                    definition.start_line,
+                    definition.end_line,
+                ),
+            )
+        for edge in dict.fromkeys(edges):
+            connection.execute(
+                """
+                INSERT INTO edges(
+                    repository_id, file_id, source_qualified_name,
+                    target_name, kind, line
+                ) VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    repository_id,
+                    file_id,
+                    edge.source_qualified_name,
+                    edge.target_name,
+                    edge.kind,
+                    edge.line,
+                ),
+            )
 
     def exact_symbol(self, repository_id: int, identifier: str) -> CodeChunk | None:
         # The left join keeps unindexed definitions in the ambiguity check.

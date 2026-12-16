@@ -312,3 +312,56 @@ def test_discover_files_excludes_build_and_env_cache_dirs(tmp_path: Path) -> Non
     discovered = [item.relative_path for item in discover_files(repo)]
     assert discovered == ["src/app.ts"]
 
+
+def test_cross_file_batching_combines_small_files_and_respects_char_budget(
+    tmp_path: Path,
+) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    for i in range(6):
+        (repo / f"mod_{i}.py").write_text(
+            f"def func_{i}(x):\n    return x + {i}\n",
+            encoding="utf-8",
+        )
+
+    batch_sizes: list[int] = []
+    delegate = HashingEmbedder()
+
+    class RecordingEmbedder:
+        @property
+        def identity(self) -> str:
+            return delegate.identity
+
+        def embed(self, texts):
+            batch_sizes.append(len(texts))
+            return delegate.embed(texts)
+
+    storage = Storage(tmp_path / "batched.db")
+    indexer = RepositoryIndexer(
+        storage,
+        RecordingEmbedder(),
+        embedding_batch_size=64,
+        embedding_max_batch_chars=32_000,
+        cross_file_batching=True,
+    )
+    stats = indexer.index(repo)
+    assert stats.added_files == 6
+    assert stats.indexed_chunks == 6
+    assert batch_sizes == [6]
+
+    # Respect tight character cap so GPU batches never grow unbounded
+    batch_sizes.clear()
+    storage_capped = Storage(tmp_path / "capped.db")
+    capped_indexer = RepositoryIndexer(
+        storage_capped,
+        RecordingEmbedder(),
+        embedding_batch_size=64,
+        embedding_max_batch_chars=120,
+        cross_file_batching=True,
+    )
+    capped_stats = capped_indexer.index(repo)
+    assert capped_stats.added_files == 6
+    assert capped_stats.indexed_chunks == 6
+    assert len(batch_sizes) > 1
+    assert sum(batch_sizes) == 6
+

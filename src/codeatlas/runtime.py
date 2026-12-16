@@ -97,7 +97,12 @@ def build_runtime(settings: Settings | None = None) -> Runtime:
         storage=storage,
         embedder=embedder,
         vector_index=vector_index,
-        indexer=RepositoryIndexer(storage, embedder, vector_index=vector_index),
+        indexer=RepositoryIndexer(
+            storage,
+            embedder,
+            cross_file_batching=True,
+            vector_index=vector_index,
+        ),
         retriever=retriever,
         query_rewriter=query_rewriter,
         query_retriever=query_retriever,
