@@ -103,6 +103,15 @@ _ONE_CALL_QUESTION = re.compile(
 )
 _MULTIPLE_REQUESTS = re.compile(r"\b(?:and|or|then|also)\b|[;；]", re.IGNORECASE)
 _SINGLE_CITATION = re.compile(r"(?<!\[)\[([^\[\]\n]+:\d+-\d+)\](?!\])")
+_FOLLOWUP_REFERENCE = re.compile(
+    r"(?:\b(?:it|its|they|them|their|this|that|these|those|above|previous|former|latter|same)\b"
+    r"|(?:它|它们|这[个些段里次处]|那[个些段里次处]|上面|上述|前面|刚才|上一个|该函数|这个方法|这个类|该类|该模块))",
+    re.IGNORECASE,
+)
+_EXPLICIT_CODE_ANCHOR = re.compile(
+    r"(?:[A-Za-z_]\w*\.[A-Za-z_]\w*|[A-Za-z0-9_-]+/[A-Za-z0-9_.-]+|"
+    r"[a-z]+-[a-z0-9-]+|[A-Z][a-z]+[A-Z]\w*|[a-z]+_[a-z0-9_]+)"
+)
 
 
 def normalize_citation_markers(generated: str, hits: Sequence[SearchHit]) -> str:
@@ -426,10 +435,25 @@ class RepositoryAnswerer:
         question: str,
         history: Sequence[ConversationTurn],
         *,
-        max_chars: int = 4_000,
+        max_chars: int = 800,
     ) -> str:
-        context = "\n".join(f"{turn.role}: {turn.content}" for turn in history[-4:])
-        query = f"{context}\nuser: {question}" if context else question
+        cleaned = question.strip()
+        if not history:
+            return cleaned[-max_chars:]
+        has_followup_ref = bool(_FOLLOWUP_REFERENCE.search(cleaned))
+        has_explicit_anchor = bool(_EXPLICIT_CODE_ANCHOR.search(cleaned))
+        # Self-contained topic shifts (e.g. asking about a new module/symbol without
+        # pronouns/deictic references) should not be drowned out by long prior answers.
+        if not has_followup_ref and (has_explicit_anchor or len(cleaned) >= 18):
+            return cleaned[-max_chars:]
+        # Genuine follow-up: include concise recent turns without letting a multi-KB
+        # assistant answer overwhelm the current question in BM25 / embedding search.
+        snippets: list[str] = []
+        for turn in history[-2:]:
+            limit = 240 if turn.role == "user" else 320
+            snippets.append(f"{turn.role}: {turn.content[:limit]}")
+        context = "\n".join(snippets)
+        query = f"{context}\nuser: {cleaned}" if context else cleaned
         return query[-max_chars:]
 
     @staticmethod

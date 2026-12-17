@@ -539,3 +539,23 @@ def test_stream_reports_reasoning_token_exhaustion_clearly(
     monkeypatch.setattr(httpx, "stream", lambda *args, **kwargs: _TruncatedReasoningStream())
     with pytest.raises(ChatProviderError, match="exhausted max_tokens during reasoning"):
         list(answerer.stream_from_hits("How does it retry?", [_hit()]))
+
+
+def test_topic_shift_does_not_pollute_retrieval_query_with_prior_answer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    retriever = _Retriever([_hit()])
+    answerer = RepositoryAnswerer(retriever, _settings(tmp_path))
+    monkeypatch.setattr(
+        httpx,
+        "post",
+        lambda *args, **kwargs: _chat_response("MessagesEngine orchestrates [[src/auth.py:10-20]]."),
+    )
+    history = (
+        ConversationTurn("user", "agent-runtime 的安全黑名单审计默认拦截哪些危险操作？"),
+        ConversationTurn("assistant", "agent-runtime defaultSecurityBlacklist " * 120),
+    )
+    new_question = "context-engine 里的 MessagesEngine 是如何编排多个 Provider 和 Processor 的？"
+    answerer.ask(Path("repo"), new_question, history=history, top_k=3)
+
+    assert retriever.query == new_question
