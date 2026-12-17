@@ -287,7 +287,11 @@ try {
             $env:CODEATLAS_CHAT_BASE_URL = $chatBaseUrl
             $env:CODEATLAS_CHAT_COMPLETIONS_URL = if ($config.chatCompletionsUrl) { [string]$config.chatCompletionsUrl } else { '' }
             $env:CODEATLAS_CHAT_API_KEY = $chatApiKey
-            if ($config.chatMaxTokens) { $env:CODEATLAS_CHAT_MAX_TOKENS = [string]$config.chatMaxTokens }
+            if ($config.chatMaxTokens) {
+                $env:CODEATLAS_CHAT_MAX_TOKENS = [string]$config.chatMaxTokens
+            } elseif ($useCloudChat) {
+                $env:CODEATLAS_CHAT_MAX_TOKENS = '6144'
+            }
             if ($config.answerPromptStyle) { $env:CODEATLAS_ANSWER_PROMPT_STYLE = [string]$config.answerPromptStyle }
             if ($config.answerContextMaxChars) { $env:CODEATLAS_ANSWER_CONTEXT_MAX_CHARS = [string]$config.answerContextMaxChars }
             $env:CODEATLAS_ADAPTIVE_RETRIEVAL_ENABLED = 'false'

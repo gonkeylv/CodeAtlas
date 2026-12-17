@@ -512,3 +512,30 @@ def test_stream_skips_empty_choices_usage_chunks(
     events = list(answerer.stream_from_hits("How does it retry?", [_hit()]))
     assert events[-1].event == "done"
     assert events[-1].data["grounded"] is True
+
+
+def test_stream_reports_reasoning_token_exhaustion_clearly(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from codeatlas.answering import ChatProviderError
+
+    answerer = RepositoryAnswerer(_Retriever([_hit()]), _settings(tmp_path))
+
+    class _TruncatedReasoningStream:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def raise_for_status(self):
+            return None
+
+        def iter_lines(self):
+            yield 'data: {"choices":[{"delta":{"reasoning_content":"thinking..."}}]}'
+            yield 'data: {"choices":[{"delta":{},"finish_reason":"length"}]}'
+            yield "data: [DONE]"
+
+    monkeypatch.setattr(httpx, "stream", lambda *args, **kwargs: _TruncatedReasoningStream())
+    with pytest.raises(ChatProviderError, match="exhausted max_tokens during reasoning"):
+        list(answerer.stream_from_hits("How does it retry?", [_hit()]))

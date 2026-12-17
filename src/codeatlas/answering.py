@@ -215,6 +215,8 @@ class RepositoryAnswerer:
         self._validate_provider()
         messages = self._messages(question, context_hits, self._history(history))
         parts: list[str] = []
+        saw_reasoning = False
+        finish_reason: str | None = None
         try:
             stream_fn = (
                 _get_chat_client(self.settings.resolved_chat_completions_url).stream
@@ -245,7 +247,12 @@ class RepositoryAnswerer:
                     choices = payload.get("choices") or []
                     if not choices:
                         continue
-                    delta = choices[0].get("delta", {}).get("content")
+                    if choices[0].get("finish_reason"):
+                        finish_reason = str(choices[0]["finish_reason"])
+                    delta_obj = choices[0].get("delta") or {}
+                    if delta_obj.get("reasoning_content"):
+                        saw_reasoning = True
+                    delta = delta_obj.get("content")
                     if delta:
                         text = str(delta)
                         parts.append(text)
@@ -259,6 +266,12 @@ class RepositoryAnswerer:
             raise ChatProviderError(f"Chat provider stream failed: {error}") from error
         except (json.JSONDecodeError, KeyError, TypeError, ValueError) as error:
             raise ChatProviderError("Chat provider returned an invalid stream") from error
+
+        if not parts and saw_reasoning and finish_reason == "length":
+            raise ChatProviderError(
+                "Chat model exhausted max_tokens during reasoning before emitting an answer; "
+                "increase CODEATLAS_CHAT_MAX_TOKENS."
+            )
 
         result = self._guard_answer("".join(parts), context_hits)
         yield AnswerStreamEvent("done", self._result_data(result))
