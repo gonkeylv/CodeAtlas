@@ -549,7 +549,7 @@ def test_topic_shift_does_not_pollute_retrieval_query_with_prior_answer(
     monkeypatch.setattr(
         httpx,
         "post",
-        lambda *args, **kwargs: _chat_response("MessagesEngine orchestrates [[src/auth.py:10-20]]."),
+        lambda *args, **kwargs: _chat_response("Orchestrated [[src/auth.py:10-20]]."),
     )
     history = (
         ConversationTurn("user", "agent-runtime 的安全黑名单审计默认拦截哪些危险操作？"),
