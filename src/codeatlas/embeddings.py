@@ -44,6 +44,20 @@ class Embedder(Protocol):
     def embed(self, texts: Sequence[str]) -> list[tuple[float, ...]]: ...
 
 
+def embed_documents(embedder: Embedder, texts: Sequence[str]) -> list[tuple[float, ...]]:
+    fn = getattr(embedder, "embed_documents", None)
+    if callable(fn):
+        return fn(texts)
+    return embedder.embed(texts)
+
+
+def embed_queries(embedder: Embedder, texts: Sequence[str]) -> list[tuple[float, ...]]:
+    fn = getattr(embedder, "embed_queries", None)
+    if callable(fn):
+        return fn(texts)
+    return embedder.embed(texts)
+
+
 def normalize(vector: Sequence[float]) -> tuple[float, ...]:
     norm = math.sqrt(sum(value * value for value in vector))
     if norm == 0:
@@ -74,16 +88,39 @@ class HashingEmbedder:
 
 
 class OpenAICompatibleEmbedder:
-    def __init__(self, *, base_url: str, api_key: str, model: str) -> None:
+    def __init__(
+        self,
+        *,
+        base_url: str,
+        api_key: str,
+        model: str,
+        query_prefix: str = "",
+        document_prefix: str = "",
+    ) -> None:
         if not api_key:
             raise ValueError("CODEATLAS_EMBEDDING_API_KEY is required for openai embeddings")
         self.base_url = base_url.rstrip("/")
         self.api_key = api_key
         self.model = model
+        self.query_prefix = query_prefix
+        self.document_prefix = document_prefix
 
     @property
     def identity(self) -> str:
-        return f"openai:{self.base_url}:{self.model}"
+        base = f"openai:{self.base_url}:{self.model}"
+        if self.query_prefix or self.document_prefix:
+            return f"{base}:q={self.query_prefix}:d={self.document_prefix}"
+        return base
+
+    def embed_documents(self, texts: Sequence[str]) -> list[tuple[float, ...]]:
+        if self.document_prefix:
+            return self.embed([self.document_prefix + text for text in texts])
+        return self.embed(texts)
+
+    def embed_queries(self, texts: Sequence[str]) -> list[tuple[float, ...]]:
+        if self.query_prefix:
+            return self.embed([self.query_prefix + text for text in texts])
+        return self.embed(texts)
 
     def embed(self, texts: Sequence[str]) -> list[tuple[float, ...]]:
         if not texts:
@@ -152,6 +189,8 @@ def build_embedder(settings: Settings) -> Embedder:
             base_url=settings.embedding_base_url,
             api_key=settings.embedding_api_key,
             model=settings.embedding_model,
+            query_prefix=settings.embedding_query_prefix,
+            document_prefix=settings.embedding_document_prefix,
         )
     if settings.embedding_provider == "ollama":
         return OllamaEmbedder(

@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 
 from codeatlas.ann import PersistentVectorIndex
 from codeatlas.call_ranking import prefers_runtime_code, runtime_weight, scoped_call_request
-from codeatlas.embeddings import Embedder
+from codeatlas.embeddings import Embedder, embed_queries
 from codeatlas.focused_evidence import (
     architecture_evidence_query,
     call_evidence_query,
@@ -156,7 +156,7 @@ class HybridRetriever:
             embedding = executor.submit(
                 timed,
                 "embedding_ms",
-                lambda: self.embedder.embed([query for _, query in nonempty]),
+                lambda: embed_queries(self.embedder, [query for _, query in nonempty]),
             )
             lexical_results = timed(
                 "lexical_ms",
@@ -178,7 +178,7 @@ class HybridRetriever:
             vectors = (
                 timed(
                     "embedding_ms",
-                    lambda: self.embedder.embed([query for _, query in nonempty]),
+                    lambda: embed_queries(self.embedder, [query for _, query in nonempty]),
                 )
                 if self.enable_vector and nonempty
                 else []

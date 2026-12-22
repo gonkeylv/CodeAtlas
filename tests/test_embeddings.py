@@ -150,3 +150,33 @@ def test_retrieval_file_cap_is_configurable(monkeypatch: pytest.MonkeyPatch) -> 
 def test_chat_temperature_is_configurable(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("CODEATLAS_CHAT_TEMPERATURE", "0")
     assert Settings.from_env().chat_temperature == 0.0
+
+
+def test_openai_embedder_applies_optional_query_and_document_prefixes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from codeatlas.embeddings import OpenAICompatibleEmbedder, embed_documents, embed_queries
+
+    seen: list[list[str]] = []
+
+    def fake_post(url: str, **kwargs: object) -> httpx.Response:
+        texts = kwargs["json"]["input"]
+        seen.append(list(texts))
+        return httpx.Response(
+            200,
+            json={"data": [{"index": i, "embedding": [1.0, 0.0]} for i in range(len(texts))]},
+            request=httpx.Request("POST", url),
+        )
+
+    monkeypatch.setattr("codeatlas.embeddings._post_embedding", fake_post)
+    emb = OpenAICompatibleEmbedder(
+        base_url="http://127.0.0.1:8765/v1",
+        api_key="local",
+        model="multilingual-e5-small",
+        query_prefix="query: ",
+        document_prefix="passage: ",
+    )
+    embed_documents(emb, ["def foo(): pass"])
+    embed_queries(emb, ["where is foo"])
+    assert seen == [["passage: def foo(): pass"], ["query: where is foo"]]
+    assert "q=query: " in emb.identity and "d=passage: " in emb.identity

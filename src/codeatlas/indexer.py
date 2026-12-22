@@ -9,7 +9,7 @@ from pathlib import Path
 from codeatlas.ann import PersistentVectorIndex
 from codeatlas.chunking import chunk_source
 from codeatlas.discovery import discover_files
-from codeatlas.embeddings import Embedder
+from codeatlas.embeddings import Embedder, embed_documents
 from codeatlas.models import CodeChunk, IndexStats
 from codeatlas.storage import Storage
 from codeatlas.symbols import ParsedStructure, analyze_source
@@ -237,7 +237,7 @@ class RepositoryIndexer:
                 return
             if should_cancel is not None and should_cancel():
                 raise _CancellationSignal
-            vectors = self.embedder.embed(texts)
+            vectors = embed_documents(self.embedder, texts)
             if should_cancel is not None and should_cancel():
                 raise _CancellationSignal
             if len(vectors) != len(batch):

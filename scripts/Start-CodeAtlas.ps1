@@ -193,13 +193,16 @@ try {
         } else {
             'ollama'
         }
-        $useCudaEmbedder = $embeddingBackend -eq 'cuda-bge-m3'
+        $useCudaEmbedder = $embeddingBackend -in @('cuda-bge-m3', 'cuda-e5-small')
+        $useE5Small = $embeddingBackend -eq 'cuda-e5-small'
         $needOllama = (-not $useCudaEmbedder) -or (-not $useCloudChat)
 
         $embeddingProvider = 'ollama'
         $embeddingModel = 'bge-m3'
         $embeddingBaseUrl = $ollamaUrl
         $embeddingApiKey = ''
+        $embeddingQueryPrefix = ''
+        $embeddingDocumentPrefix = ''
 
         if ($useCudaEmbedder) {
             $embedHealth = Get-LocalJson "$embeddingUrl/health"
@@ -214,15 +217,33 @@ try {
                 }
                 $serveScript = Join-Path $project 'integrations\bge_m3\serve.py'
                 $embedArgs = @('-B', $serveScript, '--port', "$embeddingPort")
-                if ($config.bgeModelDir) {
-                    $embedArgs += @('--model-dir', (Resolve-ProjectPath ([string]$config.bgeModelDir)))
-                } elseif ($config.bgeCacheDir) {
-                    $embedArgs += @('--cache-dir', (Resolve-ProjectPath ([string]$config.bgeCacheDir)))
+                if ($useE5Small) {
+                    $e5Dir = if ($config.e5ModelDir) {
+                        Resolve-ProjectPath ([string]$config.e5ModelDir)
+                    } elseif ($config.bgeModelDir) {
+                        Resolve-ProjectPath ([string]$config.bgeModelDir)
+                    } else {
+                        throw "embeddingBackend 'cuda-e5-small' requires e5ModelDir in $configPath."
+                    }
+                    $embedArgs += @(
+                        '--model-dir', $e5Dir,
+                        '--model-id', 'multilingual-e5-small-l512',
+                        '--pooling', 'mean',
+                        '--max-length', $(if ($config.embeddingMaxLength) { [string]$config.embeddingMaxLength } else { '512' }),
+                        '--batch-tokens', $(if ($config.embeddingBatchTokens) { [string]$config.embeddingBatchTokens } else { '16384' }),
+                        '--max-batch-size', '64'
+                    )
                 } else {
-                    throw "embeddingBackend 'cuda-bge-m3' requires bgeModelDir or bgeCacheDir in $configPath."
+                    if ($config.bgeModelDir) {
+                        $embedArgs += @('--model-dir', (Resolve-ProjectPath ([string]$config.bgeModelDir)))
+                    } elseif ($config.bgeCacheDir) {
+                        $embedArgs += @('--cache-dir', (Resolve-ProjectPath ([string]$config.bgeCacheDir)))
+                    } else {
+                        throw "embeddingBackend 'cuda-bge-m3' requires bgeModelDir or bgeCacheDir in $configPath."
+                    }
+                    if ($config.embeddingMaxLength) { $embedArgs += @('--max-length', [string]$config.embeddingMaxLength) }
+                    if ($config.embeddingBatchTokens) { $embedArgs += @('--batch-tokens', [string]$config.embeddingBatchTokens) }
                 }
-                if ($config.embeddingMaxLength) { $embedArgs += @('--max-length', [string]$config.embeddingMaxLength) }
-                if ($config.embeddingBatchTokens) { $embedArgs += @('--batch-tokens', [string]$config.embeddingBatchTokens) }
                 $embedProc = Start-LocalProcess $gpuPython $embedArgs 'embedder'
                 $startedEmbedder = Get-ProcessRecord $embedProc
                 $run.embedder = $startedEmbedder
@@ -233,6 +254,10 @@ try {
             $embeddingModel = [string]$embedHealth.model
             $embeddingBaseUrl = "$embeddingUrl/v1"
             $embeddingApiKey = 'local'
+            if ($useE5Small) {
+                $embeddingQueryPrefix = 'query: '
+                $embeddingDocumentPrefix = 'passage: '
+            }
         }
 
         if ($needOllama) {
@@ -269,6 +294,8 @@ try {
             }
             $state = if ($config.state) {
                 Resolve-ProjectPath $config.state
+            } elseif ($useE5Small) {
+                Join-Path $local 'local-workspace-e5'
             } elseif ($useCudaEmbedder) {
                 Join-Path $local 'local-workspace-cuda'
             } else {
@@ -282,6 +309,8 @@ try {
             $env:CODEATLAS_EMBEDDING_MODEL = $embeddingModel
             $env:CODEATLAS_EMBEDDING_BASE_URL = $embeddingBaseUrl
             $env:CODEATLAS_EMBEDDING_API_KEY = $embeddingApiKey
+            $env:CODEATLAS_EMBEDDING_QUERY_PREFIX = $embeddingQueryPrefix
+            $env:CODEATLAS_EMBEDDING_DOCUMENT_PREFIX = $embeddingDocumentPrefix
             $env:CODEATLAS_CHAT_PROVIDER = $chatProvider
             $env:CODEATLAS_CHAT_MODEL = $chatModel
             $env:CODEATLAS_CHAT_BASE_URL = $chatBaseUrl

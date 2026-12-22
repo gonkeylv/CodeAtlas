@@ -31,6 +31,8 @@ class Settings:
     chat_model: str
     chat_base_url: str
     chat_api_key: str
+    embedding_query_prefix: str = ""
+    embedding_document_prefix: str = ""
     chat_completions_url: str = ""
     chat_timeout_seconds: float = 180.0
     chat_max_tokens: int = 2048
@@ -87,6 +89,8 @@ class Settings:
                 "http://localhost:11434" if local_embeddings else "https://api.openai.com/v1",
             ),
             embedding_api_key=os.getenv("CODEATLAS_EMBEDDING_API_KEY", ""),
+            embedding_query_prefix=os.getenv("CODEATLAS_EMBEDDING_QUERY_PREFIX", ""),
+            embedding_document_prefix=os.getenv("CODEATLAS_EMBEDDING_DOCUMENT_PREFIX", ""),
             chat_provider=chat_provider,
             chat_model=os.getenv(
                 "CODEATLAS_CHAT_MODEL", "qwen2.5:7b-instruct" if local_chat else ""
