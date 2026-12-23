@@ -20,16 +20,18 @@ Hardware: Intel Core i7-13700H, 16 GB RAM, NVIDIA GeForce RTX 4060 Laptop GPU (8
 
 ## 2. Full 82-Question Cross-Repository Verification (ADK 44q + Flask 38q)
 
-| Slice (Top-10, 3 repeats) | Ollama `bge-m3` (568M, 8K) | CUDA `multilingual-e5-small` (118M, 512) | Trade-off |
-| --- | ---: | ---: | --- |
-| ADK Cold Index (1,203 files / 8,757 chunks) | ~450 s (~7.5 min) | **45.01 s (194.5 ch/s)** | **~10× faster** |
-| Flask Cold Index (181 files / 1,633 chunks) | 83.27 s | **5.76 s (283.7 ch/s)** | **14.5× faster** |
-| **All 82q** Hit@10 / Recall@10 / MRR | **90.2% / 89.8%** / 0.580 | 84.1% / 83.1% / **0.628** | -6.7 pt Recall, **+0.048 MRR** |
-| **All 82q** Mean / P50 / P95 latency | 131.9 / 149.6 / 191.3 ms | **29.6 / 26.4 / 62.6 ms** | **5.7× faster P50** |
-| **12q Regression Split** Recall@10 / MRR | 83.3% / 0.511 | **83.3% / 0.549** | Tied Recall, **+0.038 MRR** |
-| **14q Navigation** Recall@10 / P95 | 100.0% / 0.8 ms | **100.0% / 0.3 ms** | Tied |
-| **ADK 44q** Recall@10 | **88.6%** | 78.4% | -10.2 pt (512-token truncation on long Python files) |
-| **Flask 38q** Recall@10 | 91.2% | 88.6% | -2.6 pt |
+| Slice (Top-10, 3 repeats) | Ollama `bge-m3` (568M / 8K) | CUDA `bge-m3` (568M / 4K) | CUDA `multilingual-e5-small` (118M / 512) | CUDA `e5-small` vs CUDA `bge-m3` |
+| --- | ---: | ---: | ---: | --- |
+| ADK Cold Index (1,203 files / 8,757 chunks) | ~450 s (~7.5 min) | 164.05 s (53.4 ch/s) | **45.01 s (194.5 ch/s)** | **3.64× faster** |
+| Flask Cold Index (181 files / 1,633 chunks) | 83.27 s (19.6 ch/s) | 25.39 s (64.3 ch/s) | **5.76 s (283.7 ch/s)** | **4.41× faster** |
+| **All 82q** Hit@10 / Recall@10 / MRR | **90.2% / 89.8%** / 0.580 | 87.8% / **87.2% / 0.642** | 84.1% / 83.1% / 0.628 | -4.1 pt Recall, -0.014 MRR |
+| **All 82q** Mean / P50 / P95 latency | 131.9 / 149.6 / 191.3 ms | 30.0 / 29.1 / **60.7 ms** | **29.6 / 26.4** / 62.6 ms | Roughly tied (~2.7 ms faster P50) |
+| **ADK 44q** Hit@10 / Recall@10 / MRR | — / **88.6%** / — | **88.6% / 87.5% / 0.614** | 79.5% / 78.4% / 0.583 | -9.1 pt Recall (512-token truncation on long Python files) |
+| **Flask 38q** Hit@10 / Recall@10 / MRR | 92.1% / **91.2%** / 0.688 | 86.8% / 86.8% / 0.673 | **89.5% / 88.6% / 0.680** | **+1.8 pt Recall**, +0.007 MRR |
+| **12q Holdout Split** Recall@10 / MRR | **83.3%** / 0.511 | 66.7% / 0.542 | **83.3% / 0.549** | **+16.6 pt Recall** (2 more hits out of 12) |
+| **14q Navigation** Recall@10 / P95 | 100.0% / 0.8 ms | 100.0% / 0.4 ms | **100.0% / 0.3 ms** | Tied (exact nav bypasses vectors) |
+| **EN Queries (71q)** Recall@10 | — | **88.7%** (MRR 0.662) | 84.0% | -4.7 pt Recall |
+| **ZH Queries (11q)** Recall@10 | — | **77.3%** (MRR 0.508) | **77.3%** | Tied |
 
 ## 3. Enterprise-Scale Monorepo Test (`lobehub-main`: 12,957 files / 62,541 chunks)
 
